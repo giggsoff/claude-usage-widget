@@ -352,6 +352,38 @@
                             </div>
                         </div>
 
+                        <!-- Row 7: proxy -->
+                        <div class="settings-row-2col">
+                            <div class="settings-col">
+                                <span class="settings-row-label">Proxy</span>
+                                <select id="proxyMode" class="settings-select">
+                                    <option value="direct">Off (direct)</option>
+                                    <option value="system">System</option>
+                                    <option value="manual">Manual</option>
+                                </select>
+                            </div>
+                            <div class="settings-col">
+                                <span class="settings-row-label">Type</span>
+                                <select id="proxyScheme" class="settings-select">
+                                    <option value="http">HTTP</option>
+                                    <option value="https">HTTPS</option>
+                                    <option value="socks5">SOCKS5</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="settings-row proxy-field-row">
+                            <span class="settings-row-label">Server</span>
+                            <input type="text" id="proxyHost" class="settings-text-input proxy-host-input" placeholder="host or IP" spellcheck="false" autocomplete="off">
+                            <input type="text" id="proxyPort" class="settings-text-input proxy-port-input" placeholder="port" spellcheck="false" autocomplete="off">
+                        </div>
+
+                        <div class="settings-row proxy-field-row">
+                            <span class="settings-row-label">Auth</span>
+                            <input type="text" id="proxyUsername" class="settings-text-input" placeholder="username (optional)" spellcheck="false" autocomplete="off">
+                            <input type="password" id="proxyPassword" class="settings-text-input" placeholder="password (optional)" autocomplete="off">
+                        </div>
+
                     </div>
 
                     <div class="settings-footer">

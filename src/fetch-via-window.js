@@ -13,6 +13,16 @@
  * fragile and OS-specific.
  */
 const { BrowserWindow } = require('electron');
+const path = require('path');
+
+// Preload that aligns navigator.userAgentData with the spoofed Chrome headers.
+// Requires contextIsolation:false so it can patch the page's window object.
+const SPOOF_PRELOAD = path.join(__dirname, 'spoof-preload.js');
+const SPOOF_WEB_PREFERENCES = {
+  nodeIntegration: false,
+  contextIsolation: false,
+  preload: SPOOF_PRELOAD
+};
 
 /**
  * Known error signatures returned when Claude.ai blocks or changes behaviour.
@@ -22,8 +32,44 @@ const { BrowserWindow } = require('electron');
 const BLOCKED_SIGNATURES = [
   { pattern: 'Just a moment', error: 'CloudflareBlocked' },
   { pattern: 'Enable JavaScript and cookies to continue', error: 'CloudflareChallenge' },
+  { pattern: 'Performing security verification', error: 'CloudflareBlocked' },
+  { pattern: 'verify you are not a bot', error: 'CloudflareBlocked' },
+  { pattern: 'protect against malicious bots', error: 'CloudflareBlocked' },
   { pattern: '<html', error: 'UnexpectedHTML' },
 ];
+
+/** True if the page body looks like a Cloudflare block/challenge. */
+function isBlockedBody(bodyText) {
+  return BLOCKED_SIGNATURES.some(sig => bodyText.includes(sig.pattern));
+}
+
+/**
+ * When a challenge is hit, log exactly what the hidden window reports about
+ * itself — the same signals Cloudflare's challenge JS inspects. This is the
+ * fingerprint we need to make consistent (UA vs platform vs userAgentData).
+ */
+async function logChallengeDiagnostics(win) {
+  try {
+    const diag = await win.webContents.executeJavaScript(`(async () => {
+      let hints = {};
+      try {
+        hints = await navigator.userAgentData.getHighEntropyValues(
+          ["platform","platformVersion","architecture","uaFullVersion","fullVersionList","model","bitness"]);
+      } catch (e) { hints = { error: String(e) }; }
+      return {
+        ua: navigator.userAgent,
+        platform: navigator.platform,
+        webdriver: navigator.webdriver,
+        languages: navigator.languages,
+        brands: (navigator.userAgentData && navigator.userAgentData.brands) || null,
+        hints
+      };
+    })()`);
+    console.log('[Challenge Diagnostics] hidden-window identity:\n' + JSON.stringify(diag, null, 2));
+  } catch (e) {
+    console.log('[Challenge Diagnostics] failed to collect:', e.message);
+  }
+}
 
 /**
  * Parse and validate response body text
@@ -58,10 +104,8 @@ function fetchViaWindow(url, { timeoutMs = 30000 } = {}) {
     const win = new BrowserWindow({
       width: 800,
       height: 600,
-      show: false,      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true
-      }
+      show: false,
+      webPreferences: SPOOF_WEB_PREFERENCES
     });
 
     const timeout = setTimeout(() => {
@@ -74,6 +118,7 @@ function fetchViaWindow(url, { timeoutMs = 30000 } = {}) {
         const bodyText = await win.webContents.executeJavaScript(
           'document.body.innerText || document.body.textContent'
         );
+        if (isBlockedBody(bodyText)) await logChallengeDiagnostics(win);
         clearTimeout(timeout);
         win.close();
 
@@ -111,10 +156,7 @@ function fetchMultipleViaWindow(urls, { timeoutMs = 10000 } = {}) {
       width: 800,
       height: 600,
       show: false,
-      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true
-      }
+      webPreferences: SPOOF_WEB_PREFERENCES
     });
 
     const results = [];
@@ -147,7 +189,9 @@ function fetchMultipleViaWindow(urls, { timeoutMs = 10000 } = {}) {
         const bodyText = await win.webContents.executeJavaScript(
           'document.body.innerText || document.body.textContent'
         );
-        
+
+        if (isBlockedBody(bodyText)) await logChallengeDiagnostics(win);
+
         if (currentTimeout) {
           clearTimeout(currentTimeout);
           currentTimeout = null;

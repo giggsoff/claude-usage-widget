@@ -50,7 +50,12 @@ function debugLog(...args) {
   if (DEBUG) console.log('[Debug]', ...args);
 }
 
-const CHROME_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+// Present as desktop Chrome on Linux. This MUST match the real platform: the
+// underlying Chromium runs on Linux, and Cloudflare's challenge JS reads
+// navigator.userAgentData (which truthfully reports Linux) and compares it
+// against the UA / client-hint headers. A Windows UA on a Linux engine is an
+// instant bot signal that produces an endless "verify you are human" loop.
+const CHROME_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 let mainWindow = null;
 let sessionTray = null;  // Tray icon for Session usage
@@ -136,6 +141,112 @@ function pruneStaleHistoryKeys() {
 // Set session-level User-Agent to avoid Electron detection
 app.on('ready', () => {
   session.defaultSession.setUserAgent(CHROME_USER_AGENT);
+
+  // Make the client identify consistently as desktop Chrome.
+  // Electron leaks itself via Client Hint headers (Sec-CH-UA contains
+  // "Electron", Sec-CH-UA-Platform reports the real OS), which contradicts the
+  // spoofed Chrome User-Agent above. Cloudflare cross-checks these and treats
+  // the mismatch as a bot — producing an endless "verify you are human" loop,
+  // especially through a proxy. Here we strip Electron's hints and send ones
+  // that match CHROME_USER_AGENT (Windows / Chrome 120).
+  const claudeFilter = { urls: ['https://claude.ai/*', 'https://*.claude.ai/*'] };
+  session.defaultSession.webRequest.onBeforeSendHeaders(claudeFilter, (details, callback) => {
+    const headers = details.requestHeaders;
+    // Drop every existing client-hint header regardless of casing.
+    for (const key of Object.keys(headers)) {
+      if (/^sec-ch-ua/i.test(key)) delete headers[key];
+    }
+    headers['User-Agent'] = CHROME_USER_AGENT;
+    headers['sec-ch-ua'] = '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"';
+    headers['sec-ch-ua-mobile'] = '?0';
+    headers['sec-ch-ua-platform'] = '"Linux"';
+    callback({ requestHeaders: headers });
+  });
+});
+
+// --- Proxy support ---------------------------------------------------------
+// All network traffic (main window, login window, and the hidden data-fetch
+// windows in fetch-via-window.js) rides session.defaultSession, so a single
+// setProxy call covers everything. Proxy auth (HTTP 407) is answered via the
+// app-level 'login' event below.
+
+// The proxy password is sensitive, so it is stored with the same safeStorage
+// (OS keychain) approach used for the session key, mirroring fetch-usage-data.
+function getStoredProxyPassword() {
+  if (safeStorage.isEncryptionAvailable()) {
+    const encrypted = store.get('proxyPassword_encrypted');
+    if (encrypted) {
+      try {
+        return safeStorage.decryptString(Buffer.from(encrypted, 'base64'));
+      } catch (err) {
+        console.error('[Proxy] Failed to decrypt proxy password:', err.message);
+      }
+    }
+    return '';
+  }
+  return store.get('proxyPassword', '');
+}
+
+function setStoredProxyPassword(password) {
+  if (!password) {
+    store.delete('proxyPassword_encrypted');
+    store.delete('proxyPassword');
+    return;
+  }
+  if (safeStorage.isEncryptionAvailable()) {
+    store.set('proxyPassword_encrypted', safeStorage.encryptString(password).toString('base64'));
+    store.delete('proxyPassword');
+  } else {
+    store.set('proxyPassword', password);
+  }
+}
+
+// Apply the configured proxy mode to the default session:
+//   'direct' — no proxy (ignore any OS proxy)
+//   'system' — follow the OS / desktop proxy settings
+//   'manual' — use the host/port/scheme entered in Settings
+// Manual builds a "scheme://host:port" proxyRules string (a bare scheme applies
+// to every URL scheme); supports http/https/socks5. Incomplete manual config
+// falls back to direct.
+async function applyProxySettings() {
+  const mode = store.get('settings.proxyMode', 'direct');
+
+  if (mode === 'system') {
+    await session.defaultSession.setProxy({ mode: 'system' });
+    debugLog('[Proxy] Using system proxy settings');
+    return;
+  }
+
+  if (mode === 'manual') {
+    const scheme = store.get('settings.proxyScheme', 'http');
+    const host = (store.get('settings.proxyHost', '') || '').trim();
+    const port = String(store.get('settings.proxyPort', '') || '').trim();
+    if (host && port) {
+      const proxyRules = `${scheme}://${host}:${port}`;
+      await session.defaultSession.setProxy({ proxyRules, proxyBypassRules: '<local>' });
+      debugLog(`[Proxy] Applied proxyRules: ${proxyRules}`);
+      return;
+    }
+    debugLog('[Proxy] Manual mode selected but host/port incomplete — using direct');
+  }
+
+  await session.defaultSession.setProxy({ mode: 'direct' });
+  debugLog('[Proxy] Direct connection');
+}
+
+// Supply credentials when an authenticating proxy challenges (HTTP 407).
+// Only handle proxy auth in manual mode — leave server (401) auth and
+// system-proxy auth to Electron's defaults.
+app.on('login', (event, webContents, authenticationResponseDetails, authInfo, callback) => {
+  if (!authInfo.isProxy) return;
+  if (store.get('settings.proxyMode', 'direct') !== 'manual') return;
+
+  const username = store.get('settings.proxyUsername', '');
+  const password = getStoredProxyPassword();
+  if (!username && !password) return; // nothing configured — let it fail/prompt
+
+  event.preventDefault();
+  callback(username, password);
 });
 
 // Set sessionKey as a cookie in Electron's session
@@ -1017,11 +1128,17 @@ ipcMain.handle('get-settings', () => {
     refreshInterval: store.get('settings.refreshInterval', '300'),
     graphVisible: store.get('settings.graphVisible', false),
     expandedOpen: store.get('settings.expandedOpen', false),
-    showTrayStats: store.get('settings.showTrayStats', false)
+    showTrayStats: store.get('settings.showTrayStats', false),
+    proxyMode: store.get('settings.proxyMode', 'direct'),
+    proxyScheme: store.get('settings.proxyScheme', 'http'),
+    proxyHost: store.get('settings.proxyHost', ''),
+    proxyPort: store.get('settings.proxyPort', ''),
+    proxyUsername: store.get('settings.proxyUsername', ''),
+    proxyPassword: getStoredProxyPassword()
   };
 });
 
-ipcMain.handle('save-settings', (event, settings) => {
+ipcMain.handle('save-settings', async (event, settings) => {
   const supportsLoginItems = process.platform !== 'linux';
   const autoStart = supportsLoginItems ? settings.autoStart : false;
 
@@ -1039,6 +1156,14 @@ ipcMain.handle('save-settings', (event, settings) => {
   store.set('settings.graphVisible', settings.graphVisible);
   store.set('settings.expandedOpen', settings.expandedOpen);
   store.set('settings.showTrayStats', settings.showTrayStats);
+  store.set('settings.proxyMode', settings.proxyMode || 'direct');
+  store.set('settings.proxyScheme', settings.proxyScheme || 'http');
+  store.set('settings.proxyHost', settings.proxyHost || '');
+  store.set('settings.proxyPort', settings.proxyPort || '');
+  store.set('settings.proxyUsername', settings.proxyUsername || '');
+  setStoredProxyPassword(settings.proxyPassword || '');
+  // Apply proxy changes live so the next data refresh uses them.
+  await applyProxySettings();
 
   const isPortable = process.platform === 'win32' && !!process.env.PORTABLE_EXECUTABLE_FILE;
 
@@ -1104,7 +1229,12 @@ ipcMain.handle('detect-session-key', async () => {
       title: 'Claude Login - https://claude.ai/login',
       webPreferences: {
         nodeIntegration: false,
-        contextIsolation: true
+        // contextIsolation disabled so spoof-preload can align
+        // navigator.userAgentData with our Chrome headers (see fetch-via-window).
+        // No Node is exposed (nodeIntegration:false) and navigation is locked to
+        // trusted domains below.
+        contextIsolation: false,
+        preload: path.join(__dirname, 'src', 'spoof-preload.js')
       }
     });
 
@@ -1407,6 +1537,9 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
 
 // App lifecycle
 app.whenReady().then(async () => {
+  // Apply any configured proxy before the first network request is made.
+  await applyProxySettings();
+
   // Restore session cookie if we have stored credentials
   let sessionKey = null;
   if (safeStorage.isEncryptionAvailable()) {

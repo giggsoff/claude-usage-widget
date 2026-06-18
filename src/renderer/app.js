@@ -81,6 +81,12 @@ const elements = {
     timeFormat: document.getElementById('timeFormat'),
     weeklyDateFormat: document.getElementById('weeklyDateFormat'),
     refreshInterval: document.getElementById('refreshInterval'),
+    proxyMode: document.getElementById('proxyMode'),
+    proxyScheme: document.getElementById('proxyScheme'),
+    proxyHost: document.getElementById('proxyHost'),
+    proxyPort: document.getElementById('proxyPort'),
+    proxyUsername: document.getElementById('proxyUsername'),
+    proxyPassword: document.getElementById('proxyPassword'),
     orgSelector: document.getElementById('orgSelector'),
     orgSelectorCol: document.getElementById('orgSelectorCol'),
 
@@ -301,6 +307,12 @@ function setupEventListeners() {
     elements.closeSettingsBtn.addEventListener('click', async () => {
         await saveSettings();
         elements.settingsOverlay.style.display = 'none';
+        // If Settings was opened before logging in, return to the login layout
+        // rather than sizing/refreshing as the main widget.
+        if (!credentials || !credentials.sessionKey) {
+            showLoginRequired();
+            return;
+        }
         if (_settingsOpenedFromCompact) {
             _settingsOpenedFromCompact = false;
             if (isCompactMode) {
@@ -406,8 +418,12 @@ function setupEventListeners() {
         }
         await loadSettings();
         elements.settingsOverlay.style.display = 'flex';
-        window.electronAPI.resizeWindow(318);
+        window.electronAPI.resizeWindow(440);
     });
+
+    if (elements.proxyMode) {
+        elements.proxyMode.addEventListener('change', updateProxyFieldsState);
+    }
 
     // Close compact settings — apply compact toggle value then close
     elements.closeCompactSettingsBtn.addEventListener('click', async () => {
@@ -1196,8 +1212,10 @@ function showLoginRequired() {
     // Close any open overlays
     elements.settingsOverlay.style.display = 'none';
     elements.compactSettingsOverlay.style.display = 'none';
-    // Hide header buttons during login
-    elements.settingsBtn.style.display = 'none';
+    // Keep Settings reachable so the proxy (and theme) can be configured before
+    // logging in — the login window routes through the same configured proxy.
+    // Refresh/Graph stay hidden as they need a live session.
+    elements.settingsBtn.style.display = 'flex';
     elements.refreshBtn.style.display = 'none';
     elements.graphBtn.style.display = 'none';
     stopAutoUpdate();
@@ -1527,6 +1545,19 @@ document.head.appendChild(style);
 let warnThreshold = 75;
 let dangerThreshold = 90;
 
+// Dim/disable proxy type, server & auth fields unless mode is "manual".
+function updateProxyFieldsState() {
+    if (!elements.proxyMode) return;
+    const disabled = elements.proxyMode.value !== 'manual';
+    document.querySelectorAll('.proxy-field-row').forEach(row => {
+        row.classList.toggle('proxy-fields-disabled', disabled);
+    });
+    // The Type select sits in a 2-col row, so toggle it directly.
+    if (elements.proxyScheme) {
+        elements.proxyScheme.classList.toggle('proxy-fields-disabled', disabled);
+    }
+}
+
 async function loadSettings() {
     const settings = await window.electronAPI.getSettings();
     const isLinux = window.electronAPI.platform === 'linux';
@@ -1554,6 +1585,17 @@ async function loadSettings() {
     if (elements.refreshInterval) elements.refreshInterval.value = settings.refreshInterval || '300';
     elements.usageAlertsToggle.checked = settings.usageAlerts !== false;
     if (elements.compactModeToggle) elements.compactModeToggle.checked = !!settings.compactMode;
+
+    // Proxy settings
+    if (elements.proxyMode) {
+        elements.proxyMode.value = settings.proxyMode || 'direct';
+        elements.proxyScheme.value = settings.proxyScheme || 'http';
+        elements.proxyHost.value = settings.proxyHost || '';
+        elements.proxyPort.value = settings.proxyPort || '';
+        elements.proxyUsername.value = settings.proxyUsername || '';
+        elements.proxyPassword.value = settings.proxyPassword || '';
+        updateProxyFieldsState();
+    }
 
     // Populate org selector if user has organizations
     if (credentials.organizations && credentials.organizations.length > 0) {
@@ -1601,7 +1643,13 @@ async function saveSettings() {
         usageAlerts: elements.usageAlertsToggle.checked,
         compactMode: isCompactMode,
         graphVisible: graphVisible,
-        expandedOpen: isExpanded
+        expandedOpen: isExpanded,
+        proxyMode: elements.proxyMode ? elements.proxyMode.value : 'direct',
+        proxyScheme: elements.proxyScheme ? elements.proxyScheme.value : 'http',
+        proxyHost: elements.proxyHost ? elements.proxyHost.value.trim() : '',
+        proxyPort: elements.proxyPort ? elements.proxyPort.value.trim() : '',
+        proxyUsername: elements.proxyUsername ? elements.proxyUsername.value.trim() : '',
+        proxyPassword: elements.proxyPassword ? elements.proxyPassword.value : ''
     };
     await window.electronAPI.saveSettings(settings);
     window._cachedSettings = settings;

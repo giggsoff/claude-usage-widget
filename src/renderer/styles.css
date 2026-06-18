@@ -884,7 +884,8 @@ body.theme-light .settings-disclaimer {
     flex: 1;
     display: flex;
     flex-direction: column;
-    justify-content: center;
+    justify-content: flex-start;
+    overflow-y: auto;
     padding: 6px 14px;
     gap: 10px;
 }
@@ -991,6 +992,49 @@ body.theme-light .settings-disclaimer {
 .threshold-pct {
     color: #707080;
     font-size: 11px;
+}
+
+/* Proxy text inputs */
+.settings-text-input {
+    flex: 1;
+    min-width: 0;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #e0e0e0;
+    padding: 3px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+}
+
+.settings-text-input::placeholder {
+    color: #707080;
+}
+
+.settings-text-input:focus {
+    border-color: #8b5cf6;
+    outline: none;
+}
+
+.proxy-port-input {
+    flex: 0 0 56px;
+    text-align: center;
+}
+
+.proxy-field-row {
+    gap: 8px;
+}
+
+/* Dim + disable proxy fields when the proxy toggle is off */
+.proxy-fields-disabled .settings-text-input,
+#proxyScheme.proxy-fields-disabled {
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+body.theme-light .settings-text-input {
+    background: rgba(0, 0, 0, 0.05);
+    border-color: rgba(0, 0, 0, 0.15);
+    color: #2a2a2a;
 }
 
 /* Toggle Switch */
